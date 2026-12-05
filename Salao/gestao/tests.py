@@ -524,8 +524,19 @@ class TransicoesStatusServiceTests(_BaseAgenda):
         )
 
     def test_no_show(self) -> None:
+        # Falta só pode ser marcada DEPOIS do horário de início (regra de
+        # 2026-07-11); o agendamento é recuado no banco para simular isso.
         ag = self._novo_agendamento()
+        Agendamento.objects.filter(pk=ag.pk).update(
+            data_hora_inicio=timezone.now() - timedelta(hours=2),
+            data_hora_fim=timezone.now() - timedelta(hours=1),
+        )
         self.assertEqual(marcar_no_show(ag.pk).status, 'NO_SHOW')
+
+    def test_no_show_antes_do_inicio_bloqueado(self) -> None:
+        ag = self._novo_agendamento()  # início no futuro
+        with self.assertRaises(ValidationError):
+            marcar_no_show(ag.pk)
 
     def test_no_show_nao_vale_para_concluido(self) -> None:
         ag = self._novo_agendamento()
@@ -658,6 +669,11 @@ class GerenciarAgendamentoAdminTests(_BaseAgenda):
         self.assertEqual(self.ag.status, 'CANCELADO')
 
     def test_no_show_via_http(self) -> None:
+        # Recua o agendamento: falta só é marcável após o horário de início.
+        Agendamento.objects.filter(pk=self.ag.pk).update(
+            data_hora_inicio=timezone.now() - timedelta(hours=2),
+            data_hora_fim=timezone.now() - timedelta(hours=1),
+        )
         self._post('no_show')
         self.ag.refresh_from_db()
         self.assertEqual(self.ag.status, 'NO_SHOW')

@@ -20,7 +20,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, models, transaction
 from django.shortcuts import redirect, render
 from django.utils import timezone
 from django.utils.crypto import get_random_string
@@ -126,13 +126,15 @@ def is_admin(user) -> bool:
 
 
 def tem_funcionario(user) -> bool:
-    """True se o usuário é da EQUIPE (tem registro de Funcionario).
+    """True se o usuário é da EQUIPE ATIVA (Funcionario com esta_ativo).
 
-    É o "portão" do painel do profissional. Note que a dona (seed) também
-    pode ter um Funcionario; como ela é is_staff/superuser, o menu a manda
-    para o painel completo — este painel é o fallback da profissional comum.
+    É o "portão" do painel do profissional. Profissional desligada
+    (esta_ativo=False) fica de fora: "desligar" tira a pessoa da operação
+    (agenda, caixa), não só das novas reservas. Note que a dona (seed)
+    também pode ter um Funcionario; como ela é is_staff/superuser, o menu
+    a manda para o painel completo — este painel é o da profissional comum.
     """
-    return Funcionario.objects.filter(usuario=user).exists()
+    return Funcionario.objects.filter(usuario=user, esta_ativo=True).exists()
 
 
 # ── Handlers de cada formulário do painel (POST) ────────────────────────────
@@ -160,7 +162,13 @@ def _tratar_add_funcionario(request, forms_da_pagina):
         return None
 
     email = form.cleaned_data['email']
-    if Usuario.objects.filter(email=email).exists():
+    # Também por username: contas legadas podem ter username == este e-mail
+    # com outro e-mail cadastrado (o create_user abaixo usa username=email —
+    # sem esta checagem o erro cairia no IntegrityError com a mensagem errada
+    # de "celular já cadastrado").
+    if Usuario.objects.filter(
+        models.Q(email=email) | models.Q(username=email)
+    ).exists():
         messages.error(request, 'Já existe um usuário com este e-mail.')
         return None
 

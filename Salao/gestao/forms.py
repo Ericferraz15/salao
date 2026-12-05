@@ -111,6 +111,20 @@ class FuncionarioForm(forms.ModelForm):
         # (evita "Joao@X.com" e "joao@x.com" como contas distintas).
         return self.cleaned_data['email'].lower().strip()
 
+    def clean_celular(self):
+        # Guarda SÓ os dígitos, igual ao cadastro de cliente: sem normalizar,
+        # "(11) 99999-0000" e "11999990000" seriam contas diferentes para a
+        # constraint unique — o mesmo número real cadastrado duas vezes.
+        celular = self.cleaned_data.get('celular', '')
+        if not celular:
+            return celular
+        digitos = ''.join(filter(str.isdigit, celular))
+        if len(digitos) not in (10, 11):
+            raise forms.ValidationError(
+                'Celular inválido. Use DDD + número, ex.: (11) 99999-9999.'
+            )
+        return digitos
+
 
 class TransacaoForm(forms.Form):
     """Lançamento manual no caixa (despesa ou entrada avulsa).

@@ -114,6 +114,11 @@ def lancar_transacao(tipo: str, valor, descricao: str) -> TransacaoFinanceira:
     except Exception:
         raise ValidationError('Valor inválido. Use números, ex.: 150.00.')
 
+    # Decimal aceita "nan"/"inf" sem reclamar, mas NaN estoura na comparação
+    # abaixo (InvalidOperation -> 500) e infinito estouraria na gravação.
+    if not valor.is_finite():
+        raise ValidationError('Valor inválido. Use números, ex.: 150.00.')
+
     if valor <= 0:
         raise ValidationError('O valor deve ser maior que zero.')
 

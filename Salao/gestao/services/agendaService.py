@@ -181,33 +181,40 @@ def cancelar_agendamento(agendamento_id: int, usuario_solicitante=None) -> Agend
     Apagar faria os relatórios financeiros e o histórico mentirem;
     cancelado continua no histórico e o horário fica livre de novo.
     """
-    try:
-        agendamento = Agendamento.objects.get(id=agendamento_id)
-    except Agendamento.DoesNotExist:
-        raise ValidationError('Agendamento não encontrado.')
+    # atomic + lock na linha: sem isso, um "concluir" e um "cancelar"
+    # simultâneos leriam ambos o status antigo, passariam ambos na checagem
+    # e o cancelamento sobrescreveria a conclusão — deixando um agendamento
+    # CANCELADO com receita lançada no caixa. (Vale para todas as transições.)
+    with transaction.atomic():
+        try:
+            agendamento = Agendamento.objects.select_for_update().get(id=agendamento_id)
+        except Agendamento.DoesNotExist:
+            raise ValidationError('Agendamento não encontrado.')
 
-    if agendamento.status in ['CONCLUIDO', 'CANCELADO']:
-        raise ValidationError(
-            f'Agendamento com status "{agendamento.status}" não pode ser cancelado.'
-        )
+        if agendamento.status in ['CONCLUIDO', 'CANCELADO']:
+            raise ValidationError(
+                f'Agendamento com status "{agendamento.status}" não pode ser cancelado.'
+            )
 
-    agendamento.status = 'CANCELADO'
-    agendamento.save(update_fields=['status'])
+        agendamento.status = 'CANCELADO'
+        agendamento.save(update_fields=['status'])
     return agendamento
 
 
 def confirmar_agendamento(agendamento_id: int) -> Agendamento:
     """PENDENTE -> CONFIRMADO (a dona confirma que vai atender)."""
-    try:
-        agendamento = Agendamento.objects.get(id=agendamento_id)
-    except Agendamento.DoesNotExist:
-        raise ValidationError('Agendamento não encontrado.')
+    # Lock na linha: ver comentário em cancelar_agendamento.
+    with transaction.atomic():
+        try:
+            agendamento = Agendamento.objects.select_for_update().get(id=agendamento_id)
+        except Agendamento.DoesNotExist:
+            raise ValidationError('Agendamento não encontrado.')
 
-    if agendamento.status != 'PENDENTE':
-        raise ValidationError('Apenas agendamentos pendentes podem ser confirmados.')
+        if agendamento.status != 'PENDENTE':
+            raise ValidationError('Apenas agendamentos pendentes podem ser confirmados.')
 
-    agendamento.status = 'CONFIRMADO'
-    agendamento.save(update_fields=['status'])
+        agendamento.status = 'CONFIRMADO'
+        agendamento.save(update_fields=['status'])
     return agendamento
 
 
@@ -217,17 +224,18 @@ def concluir_agendamento(agendamento_id: int) -> Agendamento:
     É aqui que agenda e financeiro se encontram: concluir cria a
     TransacaoFinanceira de ENTRADA correspondente.
     """
-    try:
-        agendamento = Agendamento.objects.get(id=agendamento_id)
-    except Agendamento.DoesNotExist:
-        raise ValidationError('Agendamento não encontrado.')
-
-    if agendamento.status not in ('PENDENTE', 'CONFIRMADO'):
-        raise ValidationError('Só é possível concluir agendamentos pendentes ou confirmados.')
-
-    # atomic: status e receita são gravados JUNTOS. Sem isso, uma falha no
-    # meio deixaria um agendamento CONCLUIDO sem a receita correspondente.
+    # atomic: status e receita são gravados JUNTOS (uma falha no meio não
+    # deixa CONCLUIDO sem receita). O select_for_update serializa transições
+    # concorrentes — ver comentário em cancelar_agendamento.
     with transaction.atomic():
+        try:
+            agendamento = Agendamento.objects.select_for_update().get(id=agendamento_id)
+        except Agendamento.DoesNotExist:
+            raise ValidationError('Agendamento não encontrado.')
+
+        if agendamento.status not in ('PENDENTE', 'CONFIRMADO'):
+            raise ValidationError('Só é possível concluir agendamentos pendentes ou confirmados.')
+
         agendamento.status = 'CONCLUIDO'
         agendamento.save(update_fields=['status'])
 
@@ -248,19 +256,30 @@ def concluir_agendamento(agendamento_id: int) -> Agendamento:
 
 def marcar_no_show(agendamento_id: int) -> Agendamento:
     """Cliente faltou (-> NO_SHOW). Não vale para concluídos/cancelados."""
-    try:
-        agendamento = Agendamento.objects.get(id=agendamento_id)
-    except Agendamento.DoesNotExist:
-        raise ValidationError('Agendamento não encontrado.')
+    # Lock na linha: ver comentário em cancelar_agendamento.
+    with transaction.atomic():
+        try:
+            agendamento = Agendamento.objects.select_for_update().get(id=agendamento_id)
+        except Agendamento.DoesNotExist:
+            raise ValidationError('Agendamento não encontrado.')
 
-    if agendamento.status in ('CONCLUIDO', 'CANCELADO'):
-        raise ValidationError(
-            f'Agendamento com status "{agendamento.get_status_display()}" '
-            f'não pode ser marcado como falta.'
-        )
+        if agendamento.status in ('CONCLUIDO', 'CANCELADO'):
+            raise ValidationError(
+                f'Agendamento com status "{agendamento.get_status_display()}" '
+                f'não pode ser marcado como falta.'
+            )
 
-    agendamento.status = 'NO_SHOW'
-    agendamento.save(update_fields=['status'])
+        # "Não compareceu" só existe DEPOIS do horário marcado: antes disso a
+        # cliente ainda pode chegar — marcar falta antecipada derrubaria a
+        # reserva dela sem um cancelamento formal (e sem aviso).
+        if timezone.now() < agendamento.data_hora_inicio:
+            raise ValidationError(
+                'Este agendamento ainda não aconteceu — só é possível marcar '
+                'falta depois do horário de início.'
+            )
+
+        agendamento.status = 'NO_SHOW'
+        agendamento.save(update_fields=['status'])
     return agendamento
 
 

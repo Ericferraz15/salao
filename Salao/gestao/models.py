@@ -77,14 +77,16 @@ class Usuario(AbstractUser):
 
     @property
     def is_funcionario(self) -> bool:
-        """True se o usuário é da EQUIPE (tem um registro de Funcionario).
+        """True se o usuário é da EQUIPE ATIVA (Funcionario com esta_ativo).
 
         É o "crachá" de profissional, análogo ao ClienteProfile do cliente.
         Serve para separar papéis: a dona é identificada por
         is_staff/is_superuser; a profissional, por este vínculo. Usado nos
         templates ({% if user.is_funcionario %}) e nas checagens de acesso.
+        Profissional DESLIGADA (esta_ativo=False) perde o crachá: o painel
+        da equipe fecha junto com o desligamento.
         """
-        return Funcionario.objects.filter(usuario=self).exists()
+        return Funcionario.objects.filter(usuario=self, esta_ativo=True).exists()
 
 
 class ClienteProfile(models.Model):
